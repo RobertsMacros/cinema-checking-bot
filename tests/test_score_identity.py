@@ -93,6 +93,14 @@ def test_other_directors_film_is_rejected():
     assert f.scores.rotten_tomatoes is None
 
 
+@pytest.mark.parametrize("listed_year", [2003, None])
+def test_sequel_by_the_same_director_is_rejected(listed_year):
+    assert not enrich._is_same_film(
+        "The Lord of the Rings: The Return of the King", listed_year,
+        "The Lord of the Rings: The Fellowship of the Ring", 2001, "Peter Jackson", "Peter Jackson",
+    )
+
+
 def test_metacritics_own_page_beats_omdbs_copy():
     f = film("You Can See Everything", year=2026)
     enrich.enrich_films([f], "key", session=Web(

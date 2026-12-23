@@ -216,8 +216,9 @@ def _is_same_film(
 
     - Titles must be at least MIN_TITLE_SIMILARITY alike, articles included.
     - Titles that differ only by a leading article are different films.
-    - When both directors are known they decide it, whatever the years say
-      (Data Thistle dated Jesse Eisenberg's 2026 film "The Debut" 2019).
+    - Different known directors mean different films. The same director proves
+      an identical title whatever the years say (Data Thistle dated Jesse
+      Eisenberg's 2026 film "The Debut" 2019).
     - Otherwise, when both years are known they must be within YEAR_TOLERANCE,
       which keeps remakes and older films of the same name apart.
     """
@@ -230,11 +231,15 @@ def _is_same_film(
     if SequenceMatcher(None, a, b).ratio() < MIN_TITLE_SIMILARITY:
         return False
     same_director = _same_director(director, candidate_director)
-    if same_director is not None:
-        return same_director
-    if year and candidate_year and abs(year - candidate_year) > YEAR_TOLERANCE:
+    if same_director is False:
         return False
-    return True
+    if year and candidate_year and abs(year - candidate_year) <= YEAR_TOLERANCE:
+        return True
+    if same_director:
+        # Sequels share a director and most of a title, so without a year
+        # that agrees the titles must be identical
+        return a == b
+    return not (year and candidate_year)
 
 
 def _correct_year(film: Film, found_year: int | None, found_director: object) -> None:

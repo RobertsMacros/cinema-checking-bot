@@ -19,7 +19,7 @@ Pipeline: `scraper.scrape_all()` (Picturehouse pages through headless Chromium, 
 | Area | State |
 |---|---|
 | Listings source | Picturehouse cinema pages since 13 Nov (`105f800`), Data Thistle fills gaps and is the fallback |
-| Live website | Deployed daily by `deploy_site.yml` since 25 Nov 2026, when the deploy secrets (R1) were added. The first deploys ran red only because the Ritzy page could not be read (cookie and marketing banners covered "Show all dates"); fixed on 25 Nov |
+| Live website | Not updating since 29 Nov 2026: Netlify refuses new deploys ("Account credit usage exceeded"). `deploy_site.yml` still builds the page daily and goes red at the deploy step. Needs Robert: add Netlify credits, or move the page to another host |
 | Daily website deploy | `deploy_site.yml` builds in GitHub Actions, deploys with the Netlify CLI and checks the live `films.json`. It fails red without its secrets (the old `netlify_rebuild.yml` skipped and went green) |
 | Stale page warning | A static snapshot over 36 hours old shows a yellow "out of date" banner; when every showtime in it has passed, the page says so instead of "No films match your filters" |
 | Incomplete listings | Fewer than 15 films at a cinema, or a fall back to Data Thistle, flags the subject "[CHECK: listings incomplete]" (it used to be a body note only, with a floor of 3) |
