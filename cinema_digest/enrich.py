@@ -11,6 +11,8 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -29,10 +31,11 @@ OMDB_API_URL = "https://www.omdbapi.com/"
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 
 # Cache entries: {"v": CACHE_VERSION, "cached_at": epoch seconds, "data": OMDb dict or None}.
-# "data" is only ever a result that passed the title/year check; None means
-# "not found" and expires after NEGATIVE_CACHE_TTL so new releases get retried.
-CACHE_VERSION = 2
-NEGATIVE_CACHE_TTL = 7 * 24 * 60 * 60
+# "data" is only ever a result that passed the identity check; None means "not
+# found". Every entry expires within a day: scores move for weeks after a
+# release, and until Dec 2026 a found film kept its first score for ever.
+CACHE_VERSION = 3
+CACHE_TTL = 20 * 60 * 60
 
 # Every score source is optional, so keep retries and timeouts short: a slow or
 # blocked site must not stall the run. (connect, read) timeouts in seconds.
@@ -98,14 +101,14 @@ def _write_cache(key: str, data: dict | None) -> None:
 _EVENT_PREFIX = re.compile(
     r"^(?:mubi fest live|(?:exclusive\s+)?preview|parent\s*&\s*baby(?:\s+screening)?|toddler time|"
     r"kids'?\s+club|silver screen|members'?\s+screening|bar trash|culture shock|discover tuesdays|"
-    r"throwback)\s*:\s*",
+    r"throwback)\s*:\s*|^disney['\u2019]s\s+",
     re.IGNORECASE,
 )
 # Extras added after the title: "+ Q&A", "+ Intro", "+ Recorded Q&A with ..."
 # ("Romeo + Juliet" is left alone: only these event words count).
 _EVENT_SUFFIX = re.compile(
     r"\s*\+\s*(?:live\s+|recorded\s+|satellite\s+|director\s+)?"
-    r"(?:q\s*&\s*a|intro(?:duction)?|panel|discussion|talk)\b.*$",
+    r"(?:q\s*[&+]\s*a|intro(?:duction)?|panel|discussion|talk)\b.*$",
     re.IGNORECASE,
 )
 
@@ -115,6 +118,8 @@ def _clean_title_for_search(title: str) -> str:
     t = title.strip()
     t = _EVENT_PREFIX.sub("", t)
     t = _EVENT_SUFFIX.sub("", t)
+    # "The Debut - Preview" -> "The Debut"
+    t = re.sub(r"\s+[-\u2013]\s+preview\s*$", "", t, flags=re.IGNORECASE)
     # Remove trailing year in parens: "Film Name (2026)" -> "Film Name"
     t = re.sub(r"\s*\(\d{4}\)\s*$", "", t)
     # Remove trailing exclamation marks that some listings add
@@ -122,7 +127,48 @@ def _clean_title_for_search(title: str) -> str:
     return t
 
 
+def _search_title(film: Film) -> str:
+    """The title to look a film up by, without a possessive director credit
+    ("Ken Russell's The Devils" by Ken Russell -> "The Devils")."""
+    title = _clean_title_for_search(film.title)
+    for name in _director_names(film.director):
+        title = re.sub(rf"^{re.escape(name)}['\u2019]s\s+", "", title, flags=re.IGNORECASE) or title
+    return title
+
+
 _LEADING_ARTICLE = re.compile(r"^(the|a|an)\s+")
+
+# Credits that name nobody, so they can't tell two films apart
+_NO_DIRECTOR = {"", "na", "tbc", "tba", "various", "unknown"}
+
+
+def _director_names(credit: object) -> list[str]:
+    """Names from "A, B", ["A", "B"] or JSON-LD people ([{"name": "A"}])."""
+    if isinstance(credit, dict):
+        credit = [credit]
+    if isinstance(credit, str):
+        credit = re.split(r",|&|\band\b", credit)
+    names = [str(c.get("name") or "") if isinstance(c, dict) else str(c) for c in credit or []]
+    return [" ".join(n.split()) for n in names if _identity_title(n) not in _NO_DIRECTOR]
+
+
+def _same_director(a: object, b: object) -> bool | None:
+    """Do two director credits share a name? None when either is unknown.
+
+    Surnames are enough ("Joe Russo" and "J. Russo"): the titles already match.
+    """
+    surnames_a, surnames_b = (
+        {_identity_title(name).split()[-1] for name in _director_names(credit)} for credit in (a, b)
+    )
+    if not surnames_a or not surnames_b:
+        return None
+    return bool(surnames_a & surnames_b)
+
+
+def _recent_years() -> list[int]:
+    """Production years a film showing now most likely has."""
+    this_year = datetime.now().year
+    return [this_year, this_year - 1]
 
 
 def _identity_title(title: str) -> str:
@@ -163,13 +209,17 @@ def _is_same_film(
     year: int | None,
     candidate_title: str,
     candidate_year: int | None,
+    director: object = None,
+    candidate_director: object = None,
 ) -> bool:
     """Decide whether a search result is the film we asked about.
 
     - Titles must be at least MIN_TITLE_SIMILARITY alike, articles included.
     - Titles that differ only by a leading article are different films.
-    - When both years are known they must be within YEAR_TOLERANCE, which
-      keeps remakes and older films of the same name apart.
+    - When both directors are known they decide it, whatever the years say
+      (Data Thistle dated Jesse Eisenberg's 2026 film "The Debut" 2019).
+    - Otherwise, when both years are known they must be within YEAR_TOLERANCE,
+      which keeps remakes and older films of the same name apart.
     """
     a = _identity_title(title)
     b = _identity_title(candidate_title)
@@ -179,9 +229,26 @@ def _is_same_film(
         return False
     if SequenceMatcher(None, a, b).ratio() < MIN_TITLE_SIMILARITY:
         return False
+    same_director = _same_director(director, candidate_director)
+    if same_director is not None:
+        return same_director
     if year and candidate_year and abs(year - candidate_year) > YEAR_TOLERANCE:
         return False
     return True
+
+
+def _correct_year(film: Film, found_year: int | None, found_director: object) -> None:
+    """Take the year from a match that the director proved, if ours is missing or wrong."""
+    if found_year and _same_director(film.director, found_director):
+        if not film.year or abs(film.year - found_year) > YEAR_TOLERANCE:
+            film.year = found_year
+
+
+def _is_omdb_match(title: str, film: Film, data: dict) -> bool:
+    return _is_same_film(
+        title, film.year, data.get("Title", ""), _year_from(data.get("Year")),
+        film.director, data.get("Director"),
+    )
 
 
 def _parse_scores(data: dict) -> Scores:
@@ -294,7 +361,8 @@ def _note_omdb_problem(message: str) -> None:
 
 
 def _apply_metadata(film: Film, data: dict) -> None:
-    """Apply director and logline from OMDb data to a film."""
+    """Apply year, director and logline from OMDb data to a film."""
+    _correct_year(film, _year_from(data.get("Year")), data.get("Director"))
     director = data.get("Director")
     if director and director != "N/A" and not film.director:
         film.director = director
@@ -308,11 +376,14 @@ def _apply_metadata(film: Film, data: dict) -> None:
 
 def _lookup_omdb(
     title: str,
-    year: int | None,
+    film: Film,
     api_key: str,
     session: requests.Session | None = None,
 ) -> tuple[dict | None, bool]:
     """Search OMDb by title (+ year, then without year) and validate the result.
+
+    When the director is known, this year and last year are tried too: OMDb
+    returns one film per title, often an older one ("Paper Tiger", 1975).
 
     Returns (data, definitive). data is an OMDb response that passed the
     title/year check, or None. definitive is False when OMDb answered with an
@@ -320,7 +391,10 @@ def _lookup_omdb(
     not cache the outcome.
     """
     definitive = True
+    year = film.year
     query_years = [year, None] if year else [None]
+    if film.director:
+        query_years += [y for y in _recent_years() if y != year]
     for query_year in query_years:
         data = fetch_omdb(title, query_year, api_key, session)
         if data.get("Response") != "True":
@@ -334,7 +408,7 @@ def _lookup_omdb(
 
         returned_title = data.get("Title", "")
         returned_year = _year_from(data.get("Year"))
-        if not _is_same_film(title, year, returned_title, returned_year):
+        if not _is_omdb_match(title, film, data):
             logger.warning(
                 "Possible mismatch for %r (%s): OMDb returned %r (%s). Ignoring.",
                 title,
@@ -368,30 +442,26 @@ def enrich_film(
         film.scores = Scores()
         return
 
-    clean_title = _clean_title_for_search(film.title)
+    clean_title = _search_title(film)
     cache_key = _cache_key(clean_title, film.year)
 
-    # Check cache first. Positive entries are re-validated (the rules may have
-    # changed since they were written); negative entries expire.
+    # Check cache first. Entries expire, and are re-validated (the rules may
+    # have changed since they were written).
     cached = _read_cache(cache_key)
-    if cached is not None:
+    if cached is not None and time.time() - cached.get("cached_at", 0) < CACHE_TTL:
         data = cached.get("data")
         if data is None:
-            age = time.time() - cached.get("cached_at", 0)
-            if age < NEGATIVE_CACHE_TTL:
-                film.scores = Scores()
-                logger.debug("Cache hit (not found) for %r", film.title)
-                return
-            logger.debug("Expired not-found cache entry for %r; retrying OMDb", film.title)
-        elif _is_same_film(clean_title, film.year, data.get("Title", ""), _year_from(data.get("Year"))):
+            film.scores = Scores()
+            logger.debug("Cache hit (not found) for %r", film.title)
+            return
+        if _is_omdb_match(clean_title, film, data):
             film.scores = _parse_scores(data)
             _apply_metadata(film, data)
             logger.debug("Cache hit for %r", film.title)
             return
-        else:
-            logger.info("Cached OMDb result for %r failed the title check; refetching", film.title)
+        logger.info("Cached OMDb result for %r failed the identity check; refetching", film.title)
 
-    data, definitive = _lookup_omdb(clean_title, film.year, api_key, session)
+    data, definitive = _lookup_omdb(clean_title, film, api_key, session)
     if definitive:
         _write_cache(cache_key, data)
 
@@ -406,13 +476,13 @@ def enrich_film(
 TMDB_API_URL = "https://api.themoviedb.org/3"
 
 
-def _fetch_tmdb(
+def _search_tmdb(
     title: str,
     year: int | None,
     api_key: str,
     session: requests.Session,
-) -> dict | None:
-    """Search TMDB for a film and return its details, or None."""
+) -> list[dict]:
+    """Search TMDB for a film. Returns the plausible results, best first."""
     params: dict[str, str] = {"api_key": api_key, "query": title}
     if year:
         params["year"] = str(year)
@@ -427,8 +497,6 @@ def _fetch_tmdb(
             resp = session.get(f"{TMDB_API_URL}/search/movie", params=params, timeout=_TIMEOUT)
             resp.raise_for_status()
             results = resp.json().get("results", [])
-        if not results:
-            return None
 
     matches = [
         r
@@ -437,16 +505,45 @@ def _fetch_tmdb(
     ]
     if not matches:
         logger.info("TMDB: no good match for %r (%s)", title, year)
-        return None
 
     # Prefer an exact year match, then the closest title
-    return max(
+    return sorted(
         matches,
         key=lambda r: (
             year is not None and _year_from(r.get("release_date")) == year,
             _title_similarity(title, r.get("title", "")),
         ),
+        reverse=True,
     )
+
+
+def _find_on_tmdb(
+    film: Film, api_key: str, session: requests.Session
+) -> tuple[dict, str | None] | None:
+    """The film's TMDB entry and its IMDb ID, checked against the director.
+
+    A result with another director is skipped, so an older film of the same
+    name can't stand in for one TMDB doesn't rate yet.
+    """
+    title = _search_title(film)
+    # A year we were given may be wrong, so the director is checked without it
+    year = None if film.director else film.year
+    for result in _search_tmdb(title, year, api_key, session)[:5]:
+        resp = session.get(
+            f"{TMDB_API_URL}/movie/{result['id']}",
+            params={"api_key": api_key, "append_to_response": "credits"},
+            timeout=_TIMEOUT,
+        )
+        resp.raise_for_status()
+        detail = resp.json()
+        directors = [
+            c.get("name") for c in detail.get("credits", {}).get("crew", []) if c.get("job") == "Director"
+        ]
+        found_year = _year_from(result.get("release_date"))
+        if _is_same_film(title, film.year, result.get("title", ""), found_year, film.director, directors):
+            _correct_year(film, found_year, directors)
+            return result, detail.get("imdb_id")
+    return None
 
 
 def _fetch_omdb_by_imdb_id(
@@ -457,45 +554,6 @@ def _fetch_omdb_by_imdb_id(
     """Query OMDb by IMDb ID for full scores."""
     params: dict[str, str] = {"apikey": api_key, "i": imdb_id, "type": "movie"}
     return _omdb_get(session, params)
-
-
-def _enrich_via_tmdb_imdb(
-    film: Film,
-    omdb_key: str,
-    tmdb_key: str,
-    session: requests.Session,
-) -> bool:
-    """Try TMDB search → get IMDB ID → OMDb lookup by ID. Returns True if scores found."""
-    clean = _clean_title_for_search(film.title)
-    tmdb_data = _fetch_tmdb(clean, film.year, tmdb_key, session)
-    if not tmdb_data:
-        return False
-
-    # TMDB movie search results don't include imdb_id; need the detail endpoint
-    tmdb_id = tmdb_data.get("id")
-    if not tmdb_id:
-        return False
-
-    detail_resp = session.get(
-        f"{TMDB_API_URL}/movie/{tmdb_id}/external_ids",
-        params={"api_key": tmdb_key},
-        timeout=_TIMEOUT,
-    )
-    detail_resp.raise_for_status()
-    imdb_id = detail_resp.json().get("imdb_id")
-    if not imdb_id:
-        logger.debug("TMDB: no IMDB ID for %r (tmdb_id=%s)", film.title, tmdb_id)
-        return False
-
-    # Now look up OMDb by IMDB ID for real MC/RT/IMDb scores
-    data = _fetch_omdb_by_imdb_id(imdb_id, omdb_key, session)
-    if data.get("Response") != "True":
-        return False
-
-    film.scores = _parse_scores(data)
-    _apply_metadata(film, data)
-    logger.info("TMDB→OMDb: enriched %r via IMDB ID %s", film.title, imdb_id)
-    return True
 
 
 def _apply_tmdb_data(film: Film, data: dict) -> None:
@@ -525,9 +583,13 @@ _BROWSER_HEADERS = {
 
 
 def _find_imdb_id(
-    title: str, year: int | None, session: requests.Session
+    title: str, year: int | None, session: requests.Session, exact: bool = False
 ) -> str | None:
-    """Search IMDb suggestions for a film and return the IMDb ID."""
+    """Search IMDb suggestions for a film and return the IMDb ID.
+
+    Suggestions don't name the director. With exact=True (we know the director
+    and OMDb had no film by them) several same-title films are left unmatched.
+    """
     query = re.sub(r"[^\w\s]", "", title.lower()).replace(" ", "_")[:20]
     first_char = query[0] if query else "a"
     url = f"{IMDB_SUGGEST_URL}/{first_char}/{query}.json"
@@ -544,6 +606,9 @@ def _find_imdb_id(
 
     matches = [m for m in movies if _is_same_film(title, year, m.get("l", ""), m.get("y"))]
     if not matches:
+        return None
+
+    if exact and year is None and len(matches) > 1:
         return None
 
     # Prefer an exact year match, then the closest title
@@ -588,8 +653,7 @@ def _enrich_from_imdb(film: Film, session: requests.Session) -> None:
     if film.scores and film.scores.imdb is not None and film.scores.imdb_id:
         return
 
-    clean = _clean_title_for_search(film.title)
-    imdb_id = _find_imdb_id(clean, film.year, session)
+    imdb_id = _find_imdb_id(_search_title(film), film.year, session, exact=bool(film.director))
     if not imdb_id:
         logger.debug("IMDb: no ID found for %r", film.title)
         return
@@ -609,87 +673,8 @@ def _enrich_from_imdb(film: Film, session: requests.Session) -> None:
 # Metacritic scraping (no API key needed)
 # ---------------------------------------------------------------------------
 
-MC_MOVIE_URL = "https://www.metacritic.com/movie"
-
-
-def _mc_slug(title: str) -> str:
-    """Convert a film title to a Metacritic URL slug (keeps articles)."""
-    s = title.lower().strip()
-    s = re.sub(r"[^\w\s-]", "", s)
-    s = re.sub(r"\s+", "-", s).strip("-")
-    return s
-
-
-def _fetch_mc_score(
-    title: str, year: int | None, session: requests.Session
-) -> tuple[int | None, str | None]:
-    """Fetch Metacritic score from the movie page. Returns (score, slug).
-
-    Each candidate page is checked against the title and year from its
-    JSON-LD, so a same-title older film is not picked up.
-    """
-    slug = _mc_slug(title)
-    # Also try without leading article for edge cases
-    slug_no_article = re.sub(r"^(the|a|an)-", "", slug)
-    candidates = []
-    if year:
-        # Metacritic disambiguates newer same-title films with a year suffix
-        candidates.append(f"{slug}-{year}")
-    candidates.append(slug)
-    if slug_no_article != slug:
-        candidates.append(slug_no_article)
-
-    for candidate in candidates:
-        url = f"{MC_MOVIE_URL}/{candidate}/"
-        resp = session.get(url, headers=_BROWSER_HEADERS, timeout=_TIMEOUT)
-        if resp.status_code != 200:
-            continue
-
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for script in soup.find_all("script", type="application/ld+json"):
-            try:
-                data = json.loads(script.string)
-                if not isinstance(data, dict):
-                    continue
-                page_title = data.get("name")
-                page_year = _year_from(data.get("datePublished"))
-                if page_title and not _is_same_film(title, year, page_title, page_year):
-                    logger.debug("MC: %s is %r (%s), not %r (%s)", candidate, page_title, page_year, title, year)
-                    continue
-                rating = data.get("aggregateRating", {})
-                score = rating.get("ratingValue")
-                if score is not None:
-                    return int(score), candidate
-            except (json.JSONDecodeError, ValueError, TypeError):
-                continue
-
-    return None, None
-
-
-def _enrich_from_mc(film: Film, session: requests.Session) -> None:
-    """Fill missing Metacritic score by scraping metacritic.com."""
-    if film.scores and film.scores.metacritic is not None:
-        return
-
-    clean = _clean_title_for_search(film.title)
-    score, slug = _fetch_mc_score(clean, film.year, session)
-
-    if film.scores is None:
-        film.scores = Scores()
-
-    if slug:
-        film.scores.mc_slug = slug
-    if score is not None:
-        film.scores.metacritic = score
-        logger.info("MC scrape: %r → %d (slug=%s)", film.title, score, slug)
-
-
-# ---------------------------------------------------------------------------
-# Rotten Tomatoes scraping (no API key needed)
-# ---------------------------------------------------------------------------
-
-RT_SEARCH_URL = "https://www.rottentomatoes.com/search"
-RT_BASE = "https://www.rottentomatoes.com"
+MC_PAGE = "https://www.metacritic.com/movie/{slug}/"
+RT_PAGE = "https://www.rottentomatoes.com/m/{slug}"
 
 _RT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; CinemaDigestBot/1.0)",
@@ -697,102 +682,136 @@ _RT_HEADERS = {
 }
 
 
-def _find_rt_slug(title: str, year: int | None, session: requests.Session) -> str | None:
-    """Search RT and return the movie page slug (e.g. '/m/the_bride_2026')."""
-    query = title
-    if year:
-        query = f"{title} {year}"
-    resp = session.get(
-        RT_SEARCH_URL,
-        params={"search": query},
-        headers=_RT_HEADERS,
-        timeout=_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        return None
+@dataclass
+class ScorePage:
+    """A film's own page on Metacritic or Rotten Tomatoes."""
 
-    soup = BeautifulSoup(resp.text, "html.parser")
-    # Movie result links look like /m/some_slug or full URLs containing /m/
-    for a_tag in soup.find_all("a", href=True):
-        href = a_tag["href"]
-        # Handle both relative (/m/slug) and absolute (https://...com/m/slug) URLs
-        if "/m/" in href:
-            # Extract the /m/slug portion
-            idx = href.index("/m/")
-            slug = href[idx:]
-            # Check the link text (and release year, when shown) match our film
-            link_text = a_tag.get_text(strip=True)
-            row = a_tag.find_parent("search-page-media-row")
-            release_year = _year_from(row.get("release-year")) if row else None
-            if link_text and _is_same_film(title, year, link_text, release_year):
-                return slug
+    slug: str
+    score: int | None  # None: the page has no score yet
+    year: int | None
+    director: object
+
+
+def _slug(title: str, separator: str) -> str:
+    """Film title as those sites write it in links (keeps articles)."""
+    t = unicodedata.normalize("NFKD", title)
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower().replace("&", " and ")
+    t = re.sub(r"[^\w\s-]", "", t)
+    return re.sub(r"[\s_-]+", separator, t).strip(separator)
+
+
+def _slug_candidates(title: str, year: int | None, director: object, separator: str) -> list[str]:
+    """Links to try, likeliest first. Both sites add the year to the newer of
+    two same-title films, so with no year given a recent film is tried first."""
+    slug = _slug(title, separator)
+    before = [year] if year else [] if director else _recent_years()
+    after = _recent_years() if director else []
+    candidates = [f"{slug}{separator}{y}" for y in before] + [slug]
+    candidates += [f"{slug}{separator}{y}" for y in after]
+    candidates.append(re.sub(rf"^(the|a|an){separator}", "", slug))
+    return list(dict.fromkeys(candidates))
+
+
+def _find_score_page(
+    address: str,
+    separator: str,
+    headers: dict[str, str],
+    title: str,
+    year: int | None,
+    session: requests.Session,
+    director: object = None,
+) -> ScorePage | None:
+    """Find a film's page by its link, checking title, director and year
+    against the page's own data. Raises if the site refuses a request."""
+    for slug in _slug_candidates(title, year, director, separator):
+        resp = session.get(address.format(slug=slug), headers=headers, timeout=_TIMEOUT)
+        if resp.status_code == 404:
+            continue
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for script in soup.find_all("script", type="application/ld+json"):
+            try:
+                data = json.loads(script.string or "")
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict) or data.get("@type") != "Movie":
+                continue
+            page_year = _year_from(data.get("dateCreated") or data.get("datePublished"))
+            page_title = _clean_title_for_search(str(data.get("name") or ""))
+            if not _is_same_film(title, year, page_title, page_year, director, data.get("director")):
+                logger.debug("%s is %r (%s), not %r (%s)", address.format(slug=slug), page_title, page_year, title, year)
+                continue
+            value = (data.get("aggregateRating") or {}).get("ratingValue")
+            score = int(value) if re.fullmatch(r"\d+", str(value)) else None
+            return ScorePage(slug, score, page_year, data.get("director"))
     return None
 
 
-def _scrape_rt_scores(slug: str, session: requests.Session) -> tuple[int | None, int | None]:
-    """Scrape RT movie page for (tomatometer, audience_score).
+def _find_mc_page(title, year, session, director=None) -> ScorePage | None:
+    return _find_score_page(MC_PAGE, "-", _BROWSER_HEADERS, title, year, session, director)
 
-    Extracts from JSON-LD structured data embedded in the page.
+
+def _find_rt_page(title, year, session, director=None) -> ScorePage | None:
+    # Read by link, not through RT's search, which its robots.txt rules out
+    return _find_score_page(RT_PAGE, "_", _RT_HEADERS, title, year, session, director)
+
+
+def _enrich_from_page(film: Film, find_page, field: str, slug_field: str, session: requests.Session) -> None:
+    """Take a score from the site's own page, which beats OMDb's copy of it.
+
+    OMDb's copy lags by days or weeks. If the page can't be read it is kept,
+    but marked unchecked so the digest says so.
     """
-    resp = session.get(
-        f"{RT_BASE}{slug}",
-        headers=_RT_HEADERS,
-        timeout=_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        return None, None
+    if film.scores is None:
+        film.scores = Scores()
+    page = None
+    try:
+        page = find_page(_search_title(film), film.year, session, film.director)
+    finally:
+        if page and page.score is not None:
+            setattr(film.scores, field, page.score)
+        elif getattr(film.scores, field) is not None:
+            film.scores.unchecked.append(field)
+    if page:
+        setattr(film.scores, slug_field, page.slug)
+        _correct_year(film, page.year, page.director)
+        logger.info("%s page: %r is %s (%s)", field, film.title, page.score, page.slug)
 
-    soup = BeautifulSoup(resp.text, "html.parser")
 
-    tomatometer = None
-    audience = None
-
-    # Try JSON-LD first
-    for script in soup.find_all("script", type="application/ld+json"):
-        try:
-            data = json.loads(script.string)
-            if isinstance(data, dict) and data.get("@type") == "Movie":
-                rating = data.get("aggregateRating", {})
-                val = rating.get("ratingValue")
-                if val is not None:
-                    tomatometer = int(val)
-        except (json.JSONDecodeError, ValueError, TypeError):
-            continue
-
-    # Fallback: look for score patterns in the page text
-    if tomatometer is None:
-        text = resp.text
-        # Pattern like "score":"59" near "tomatometerScore" or similar
-        m = re.search(r'"tomatometerScore"\s*:\s*\{[^}]*"score"\s*:\s*"?(\d+)"?', text)
-        if m:
-            tomatometer = int(m.group(1))
-
-    # Audience score
-    m = re.search(r'"audienceScore"\s*:\s*\{[^}]*"score"\s*:\s*"?(\d+)"?', resp.text)
-    if m:
-        audience = int(m.group(1))
-
-    return tomatometer, audience
+def _enrich_from_mc(film: Film, session: requests.Session) -> None:
+    _enrich_from_page(film, _find_mc_page, "metacritic", "mc_slug", session)
 
 
 def _enrich_from_rt(film: Film, session: requests.Session) -> None:
-    """Try to fill missing RT score by scraping rottentomatoes.com."""
-    if film.scores and film.scores.rotten_tomatoes is not None:
-        return  # Already have RT score
+    _enrich_from_page(film, _find_rt_page, "rotten_tomatoes", "rt_slug", session)
 
-    clean = _clean_title_for_search(film.title)
-    slug = _find_rt_slug(clean, film.year, session)
-    if not slug:
-        logger.debug("RT: no slug found for %r", film.title)
+
+# ---------------------------------------------------------------------------
+# Picturehouse film page: who directed it
+# ---------------------------------------------------------------------------
+
+
+def parse_ph_director(html: str) -> str | None:
+    """The director named on a Picturehouse film page."""
+    soup = BeautifulSoup(html, "html.parser")
+    for label in soup.select(".directorDiv li.directorInner"):
+        value = label.find_next_sibling("li")
+        if label.get_text(strip=True).lower().startswith("director") and value:
+            return ", ".join(_director_names(value.get_text(" ", strip=True))) or None
+    return None
+
+
+def _enrich_director(film: Film, session: requests.Session) -> None:
+    """Read the director from the film's Picturehouse page.
+
+    The cinema listings give only a title, and many films share one, so this
+    is what proves a score belongs to the film being shown.
+    """
+    if not (film.ph_url or "").startswith("https://www.picturehouses.com/"):
         return
-
-    tomatometer, _audience = _scrape_rt_scores(slug, session)
-    if film.scores is None:
-        film.scores = Scores()
-    film.scores.rt_slug = slug
-    if tomatometer is not None:
-        film.scores.rotten_tomatoes = tomatometer
-        logger.info("RT scrape: %r → %d%%", film.title, tomatometer)
+    resp = session.get(film.ph_url, headers=_BROWSER_HEADERS, timeout=_TIMEOUT)
+    resp.raise_for_status()
+    film.director = parse_ph_director(resp.text) or film.director
 
 
 # ---------------------------------------------------------------------------
@@ -953,14 +972,21 @@ def _enrich_tmdb_fallback(
     if has_any:
         return
 
-    found = _enrich_via_tmdb_imdb(film, omdb_key, tmdb_key, session)
-    if not found:
-        # Fall back to basic TMDB data (vote_average as IMDb-style)
-        clean = _clean_title_for_search(film.title)
-        tmdb_data = _fetch_tmdb(clean, film.year, tmdb_key, session)
-        if tmdb_data:
-            _apply_tmdb_data(film, tmdb_data)
-            logger.info("TMDB fallback enriched %r", film.title)
+    match = _find_on_tmdb(film, tmdb_key, session)
+    if match is None:
+        return
+    tmdb_data, imdb_id = match
+    if imdb_id:
+        data = _fetch_omdb_by_imdb_id(imdb_id, omdb_key, session)
+        if data.get("Response") == "True":
+            film.scores = _parse_scores(data)
+            _apply_metadata(film, data)
+            logger.info("TMDB to OMDb: enriched %r via IMDb ID %s", film.title, imdb_id)
+            return
+        film.scores = Scores(imdb_id=imdb_id)
+    # Not on OMDb yet: basic TMDB data (vote_average as IMDb-style)
+    _apply_tmdb_data(film, tmdb_data)
+    logger.info("TMDB fallback enriched %r", film.title)
 
 
 def _expired(deadline: float | None) -> bool:
@@ -980,7 +1006,10 @@ def _enrich_one(
     a score source was tried, the film is marked scores_incomplete.
     """
     # (name, is_score_source, step)
-    steps: list[tuple[str, bool, object]] = []
+    # The director comes first: every score source is checked against it
+    steps: list[tuple[str, bool, object]] = [
+        ("Picturehouse film page", False, lambda: _enrich_director(film, session)),
+    ]
     if api_key:
         steps.append(("OMDb", True, lambda: enrich_film(film, api_key, session=session)))
         if tmdb_api_key:
@@ -988,15 +1017,16 @@ def _enrich_one(
                 ("TMDB", True, lambda: _enrich_tmdb_fallback(film, api_key, tmdb_api_key, session))
             )
     steps += [
-        ("IMDb", True, lambda: _enrich_from_imdb(film, session)),
         ("Metacritic", True, lambda: _enrich_from_mc(film, session)),
         ("Rotten Tomatoes", True, lambda: _enrich_from_rt(film, session)),
+        # After those two, which can supply the year IMDb is searched by
+        ("IMDb", True, lambda: _enrich_from_imdb(film, session)),
         ("logline", False, lambda: _enrich_logline(film, session)),
     ]
 
-    for name, is_score_source, step in steps:
+    for i, (name, _is_score_source, step) in enumerate(steps):
         if _expired(deadline):
-            if is_score_source:
+            if any(is_score_source for _, is_score_source, _ in steps[i:]):
                 film.scores_incomplete = True
                 logger.warning("Time budget used up before %s lookup for %r", name, film.title)
             break
@@ -1013,6 +1043,7 @@ def _enrich_one(
 def _copy_enrichment(src: Film, dst: Film) -> None:
     dst.scores = src.scores
     dst.director = src.director
+    dst.year = src.year
     dst.logline = src.logline
     dst.scores_incomplete = src.scores_incomplete
 

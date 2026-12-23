@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from dataclasses import replace
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -219,6 +220,7 @@ def _parse_film_block(
     year = None
     duration = None
     logline = None
+    director = None
     screenings: list[Screening] = []
     current_date: date | None = None
     current_screening_type: str | None = None
@@ -260,6 +262,12 @@ def _parse_film_block(
                     duration = extracted_duration
                     found_first_metadata_ul = True
                     continue
+
+            if current_date is None:
+                for li in items:
+                    label, _, names = li.get_text(" ", strip=True).partition(":")
+                    if label.strip().lower() == "directed by" and names.strip():
+                        director = names.strip()
 
             # Otherwise, it's a showtime list (if we have a current date)
             if current_date is not None:
@@ -304,6 +312,7 @@ def _parse_film_block(
         year=year,
         duration=duration,
         logline=logline,
+        director=director,
         listing_url=listing_url,
         screenings=_dedupe_screenings(screenings),
     )
@@ -393,12 +402,23 @@ def merge_films(all_films: list[Film]) -> list[Film]:
     return list(merged.values())
 
 
+_SESSION = re.compile(r"/showtimes/(\d+-\d+)(?:/|$)")
+
+
+def _session_id(screening: Screening) -> str | None:
+    """Picturehouse's own ID for one showing, from its booking link."""
+    match = _SESSION.search(screening.booking_url or "")
+    return match.group(1) if match else None
+
+
 def combine_sources(ph_films: list[Film], dt_films: list[Film]) -> tuple[list[Film], int, int]:
     """Combine one cinema's Picturehouse and Data Thistle listings.
 
     Picturehouse is the primary source. Data Thistle adds its year and
     description (used to look up scores) and any film or showtime the
     Picturehouse page did not show, so nothing listed in either place is lost.
+    A showing both list under different titles ("Disney's Hexed" and "Hexed")
+    is recognised by its booking ID and kept once, under Picturehouse's title.
     Returns (films, films only on Data Thistle, showtimes only on Data Thistle).
     """
     combined = [
@@ -411,24 +431,34 @@ def combine_sources(ph_films: list[Film], dt_films: list[Film]) -> tuple[list[Fi
         for f in ph_films
     ]
     by_title = {normalize_title(f.title): f for f in combined}
+    by_session = {_session_id(s): f for f in combined for s in f.screenings if _session_id(s)}
     extra_films = 0
     extra_times = 0
 
     for dt in dt_films:
         match = by_title.get(normalize_title(dt.title))
+        # Showings Picturehouse lists under another title stay with that film
+        owners = [by_session.get(_session_id(s)) for s in dt.screenings]
+        elsewhere = [f for f in owners if f is not None and f is not match]
+        new_screenings = [s for s, f in zip(dt.screenings, owners) if f is None or f is match]
+        for film in [match, *elsewhere]:
+            if film is not None:
+                film.year = film.year or dt.year
+                film.logline = film.logline or dt.logline
+                film.director = film.director or dt.director
+                film.listing_url = film.listing_url or dt.listing_url
+                film.duration = film.duration or dt.duration
         if match is None:
-            combined.append(dt)
-            by_title[normalize_title(dt.title)] = dt
+            if elsewhere and not new_screenings:
+                continue
+            extra = replace(dt, screenings=new_screenings)
+            combined.append(extra)
+            by_title[normalize_title(dt.title)] = extra
             extra_films += 1
             logger.info("Only on Data Thistle: %r", dt.title)
             continue
-        match.year = match.year or dt.year
-        match.logline = match.logline or dt.logline
-        match.listing_url = match.listing_url or dt.listing_url
-        if dt.duration and not match.duration:
-            match.duration = dt.duration
         known = {(s.cinema, s.date) for s in match.screenings}
-        for s in dt.screenings:
+        for s in new_screenings:
             if (s.cinema, s.date) not in known:
                 match.screenings.append(s)
                 known.add((s.cinema, s.date))

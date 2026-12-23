@@ -402,7 +402,6 @@ build_static.py       - Builds the static site in public/
 
 ## Possible improvements
 
-- Expire positive OMDb cache entries too (currently only "not found" results expire, after 7 days; delete `.cache/` to refresh scores)
 - Add Letterboxd scores as an alternative/supplement to OMDb
 - Support additional cinemas by adding URLs to `config.py`
 - HTML email with nicer formatting (tables, poster thumbnails)
