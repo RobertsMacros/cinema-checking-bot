@@ -6,7 +6,7 @@
 - **Must scrape both cinemas**: Clapham Picturehouse and Ritzy Picturehouse (Brixton)
 - **Must extract**: film title, year, duration, logline, screening times, booking URLs
 - **Must merge films**: same film at both cinemas should appear once with combined screenings. The merge key is title plus year: same-title films with different known years (remakes) stay separate; an undated listing joins the same-title film
-- **No repeated showtimes**: a showtime listed twice (same cinema, same start time) appears once
+- **No repeated showtimes**: a showtime listed twice (same cinema, same start time) appears once. One showing listed under two titles ("Disney's Hexed" on Picturehouse, "Hexed" on Data Thistle) is recognised by its booking ID and kept under Picturehouse's title
 - **Low film count flags the digest, never aborts it**: fewer than 15 films at a cinema (a normal Picturehouse page lists 60 or more) adds a note and flags the subject "[CHECK: listings incomplete]"; the digest is still sent with whatever was found
 - **Picturehouse first, Data Thistle as backup**: each cinema's Picturehouse page is read in headless Chromium; Data Thistle adds year, description and anything the page lacked. If a Picturehouse page can't be read, that cinema comes from Data Thistle only, with a note and the subject flagged "[CHECK: listings incomplete]"
 - **Run report**: with `--report DIR`, every run saves its digest, the Picturehouse pages and `listings_check.json`; every film with a qualifying showing on a Picturehouse page must appear in the digest (`run_check` fails the run otherwise)
@@ -23,16 +23,17 @@
 
 ### Score Enrichment
 - **OMDb lookup**: search by cleaned title + year, retry without year if not found (the result must still pass the identity check, including the year)
-- **Identity check** (OMDb, TMDB, IMDb, Metacritic, RT): title similarity >= 0.6 with leading articles kept; titles that differ only by a leading article are different films ("The Drama" ≠ "Drama"); when both years are known they must be within 1 year (UK release vs production year), which keeps remakes apart
+- **Identity check** (OMDb, TMDB, Metacritic, RT): title similarity >= 0.6 with leading articles kept; titles that differ only by a leading article are different films ("The Drama" ≠ "Drama"). The director is read from the film's Picturehouse page (Data Thistle as backup), and different directors mean different films. The same director proves an identical title whatever the years say, but similar titles also need the year to agree, which keeps sequels apart. Otherwise, when both years are known they must be within 1 year (UK release vs production year), which keeps remakes apart. IMDb's search names no director, so several same-title films with no known year are left unmatched
 - **TMDB fallback**: if OMDb returns nothing, try TMDB → get IMDB ID → OMDb by ID
-- **RT scraping**: fill missing Rotten Tomatoes scores by scraping rottentomatoes.com
-- **Caching**: cache the final validated OMDb result per title + year in `.cache/`. Cache hits are re-checked against the title/year; "not found" entries expire after 7 days; OMDb errors (rate limit, bad key) are never cached
+- **Metacritic and Rotten Tomatoes come from their own pages**: each film's page is read every run and beats OMDb's copy, which lags by days or weeks. If a page can't be read, OMDb's copy is shown and a note names the film. Rotten Tomatoes pages are found by link, not through its search, which its robots.txt rules out
+- **Caching**: cache the final validated OMDb result per title + year in `.cache/` for 20 hours, found or not, so every weekly digest has fresh scores. Cache hits pass the identity check again; OMDb errors (rate limit, bad key) are never cached
 - **Graceful failure**: API errors set scores to N/A, never crash the bot
 - **Time budget**: the whole run has an 8-minute budget. Score lookups run concurrently (4 films at a time) with short timeouts and a single retry; when the budget is used up, lookups stop, the digest is sent with what was found, and films whose lookups didn't finish show "(scores not fetched (time limit))"
 
 ### Formatting
 - **Order by score**: films sorted by Metacritic score, highest first; ties and films without a Metacritic score (last) are alphabetical, case-insensitive
 - **Score format**: Metacritic / IMDb / RT% (N/A for missing)
+- **Every score logo is a link**, N/A included: to the film's own page on that site, or to a search for its title there when no page is certain. Same in the email and on the web page
 - **Highlighting**: star films with MC >= 76 or IMDb >= 7.7 (RT is not used). This is separate from the Wait and see bar (75 by default, per film), see DEC-4 in `DECISIONS.md`
 - **Showtimes grouped by cinema**: "Clapham: Tue 18:10; Thu 20:30 | Ritzy: Fri 19:00"
 - **Booking link**: link to the earliest qualifying screening's booking page (per cinema when a film shows at both). Only links in Picturehouse's current format (`https://web.picturehouses.com/order/showtimes/<cinema>-<session>/seats`) are used; otherwise fall back to the film's Picturehouse page, then the cinema page
@@ -73,14 +74,14 @@
 
 ### Enrichment: OMDb Pipeline
 - Strip trailing "(2026)" and "!" from titles before searching, and Picturehouse event wrappers: known series labels in front ("MUBI FEST LIVE:", "Preview:", "Parent & Baby Screening:", "Kids' Club:" and similar) and extras after ("+ Q&A", "+ Intro"). Real titles with a colon or "+" ("Mission: Impossible", "Romeo + Juliet") are left alone. The digest still shows the title as listed
-- If year specified and no result, retry without year
+- If year specified and no result, retry without year; when the director is known, also try this year and last
 - Similarity check prevents "The Drama" from matching "Drama" (different film)
 - Director and plot fields from OMDb enrich the film metadata
 - OMDb shorter plot preferred over longer scraped logline
 
 ### Enrichment: TMDB Fallback
 - Search TMDB by title + year
-- Get external IDs endpoint to find IMDB ID
+- Take the first result by the same director, with its IMDb ID
 - Look up OMDb by IMDB ID for full MC/RT/IMDb scores
 - If no IMDB ID, use TMDB vote_average as IMDb-style score (if >= 10 votes)
 

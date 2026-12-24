@@ -9,13 +9,12 @@ import pytest
 
 import cinema_digest.enrich as enrich_module
 from cinema_digest.enrich import (
-    NEGATIVE_CACHE_TTL,
+    CACHE_TTL,
     _cache_key,
     _clean_title_for_search,
-    _fetch_mc_score,
-    _fetch_tmdb,
+    _find_mc_page,
     _find_imdb_id,
-    _find_rt_slug,
+    _search_tmdb,
     _is_same_film,
     _parse_scores,
     _title_similarity,
@@ -318,7 +317,7 @@ class TestOmdbCache:
     def test_not_found_expires(self, cache_dir, monkeypatch):
         with patch.object(enrich_module, "fetch_omdb", return_value=NOT_FOUND):
             enrich_film(Film(title="New Release", year=2026), api_key="k")
-        later = time.time() + NEGATIVE_CACHE_TTL + 60
+        later = time.time() + CACHE_TTL + 60
         monkeypatch.setattr(enrich_module.time, "time", lambda: later)
         with patch.object(enrich_module, "fetch_omdb", return_value=_omdb("New Release", 2026)) as f:
             film = Film(title="New Release", year=2026)
@@ -345,7 +344,7 @@ class TestOtherSourcesCheckYear:
             ]
         }
         session = FakeSession({"https://api.themoviedb.org": FakeResponse(200, results)})
-        best = _fetch_tmdb("The Wicker Man", 2026, "key", session)
+        best = _search_tmdb("The Wicker Man", 2026, "key", session)[0]
         assert best["id"] == 2
 
     def test_imdb_suggestion_skips_same_title_other_year(self):
@@ -365,16 +364,9 @@ class TestOtherSourcesCheckYear:
             + "</script>"
         )
         session = FakeSession({"https://www.metacritic.com/movie/the-wicker-man/": FakeResponse(200, text=page)})
-        assert _fetch_mc_score("The Wicker Man", 2026, session) == (None, None)
-        assert _fetch_mc_score("The Wicker Man", 1973, session) == (89, "the-wicker-man")
-
-    def test_rt_search_uses_release_year(self):
-        page = """
-        <search-page-media-row release-year="1973"><a href="https://www.rottentomatoes.com/m/the_wicker_man">The Wicker Man</a></search-page-media-row>
-        <search-page-media-row release-year="2026"><a href="https://www.rottentomatoes.com/m/the_wicker_man_2026">The Wicker Man</a></search-page-media-row>
-        """
-        session = FakeSession({"https://www.rottentomatoes.com/search": FakeResponse(200, text=page)})
-        assert _find_rt_slug("The Wicker Man", 2026, session) == "/m/the_wicker_man_2026"
+        assert _find_mc_page("The Wicker Man", 2026, session) is None
+        page = _find_mc_page("The Wicker Man", 1973, session)
+        assert (page.score, page.slug) == (89, "the-wicker-man")
 
 
 def _screened(title, **kwargs):

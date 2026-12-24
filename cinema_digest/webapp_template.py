@@ -269,11 +269,7 @@ const SCORE_NAMES = { metacritic: "Metacritic", imdb: "IMDb", rotten_tomatoes: "
 
 function scoreEl(kind, value, url, suffix) {
   const icon = `<img src="${ICONS[kind]}" alt="${SCORE_NAMES[kind]}" width="14" height="14">`;
-  if (value == null) {
-    return `<span class="score na">${icon}N/A</span>`;
-  }
-  const label = esc(value) + (suffix || "");
-  const inner = `${icon}${label}`;
+  const inner = value == null ? `${icon}<span class="na">N/A</span>` : `${icon}${esc(value)}${suffix || ""}`;
   return url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>`
              : `<span class="score">${inner}</span>`;
 }

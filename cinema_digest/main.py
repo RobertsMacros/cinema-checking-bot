@@ -65,6 +65,13 @@ def enrichment_notes(films: list[Film], omdb_problems: list[str]) -> list[str]:
         reason = "; ".join(omdb_problems) or "no film matched on OMDb or IMDb"
         logger.warning("No IMDb scores this run: %s", reason)
         notes.append(f"IMDb scores unavailable this week ({reason}).")
+    for field, site in (("metacritic", "Metacritic"), ("rotten_tomatoes", "Rotten Tomatoes")):
+        unchecked = [f.title for f in films if f.scores and field in f.scores.unchecked]
+        if unchecked:
+            notes.append(
+                f"{site}'s own page could not be read for {', '.join(unchecked)}, "
+                f"so that score may be out of date."
+            )
     incomplete = sum(1 for f in films if f.scores_incomplete)
     if incomplete:
         notes.append(

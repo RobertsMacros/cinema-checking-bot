@@ -25,7 +25,9 @@ class Scores:
     rotten_tomatoes: int | None = None  # 0-100
     imdb_id: str | None = None  # e.g. "tt1234567"
     mc_slug: str | None = None  # e.g. "sinners"
-    rt_slug: str | None = None  # e.g. "/m/the_great_gatsby_2013"
+    rt_slug: str | None = None  # e.g. "the_great_gatsby_2013"
+    # Scores that are OMDb's copy because the site's own page couldn't be read
+    unchecked: list[str] = field(default_factory=list)  # e.g. ["metacritic"]
 
 
 @dataclass

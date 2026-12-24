@@ -5,11 +5,12 @@ from __future__ import annotations
 import html as html_module
 import re
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 from cinema_digest.config import CINEMA_CODES, CINEMA_URLS
 from cinema_digest import considering as _considering
+from cinema_digest.enrich import MC_PAGE, RT_PAGE, _clean_title_for_search
 from cinema_digest.models import Film, Scores, Screening
 
 LONDON_TZ = ZoneInfo("Europe/London")
@@ -262,38 +263,44 @@ def _score_icon(url: str, alt: str = "") -> str:
     return f'<img src="{url}" width="14" height="14" alt="{_esc(alt)}" style="vertical-align:middle;margin-right:2px;">'
 
 
-def _score_link(icon_url: str, label: str, link_url: str | None) -> str:
-    icon = _score_icon(icon_url, ICON_NAMES.get(icon_url, ""))
-    if link_url:
-        return f'<a href="{_esc(link_url)}" style="color:{DARK_TEXT};text-decoration:none;">{icon}{label}</a>'
-    return f'{icon}{label}'
+def score_urls(film: Film) -> dict[str, str]:
+    """Where each score's logo links: the film's own page on that site, or a
+    search for its title there when we have no page we are sure of."""
+    s = film.scores or Scores()
+    title = quote(_clean_title_for_search(film.title), safe="")
+    return {
+        "metacritic": MC_PAGE.format(slug=s.mc_slug) if s.mc_slug
+        else f"https://www.metacritic.com/search/{title}/",
+        "imdb": f"https://www.imdb.com/title/{s.imdb_id}/" if s.imdb_id
+        else f"https://www.imdb.com/find/?q={title}&s=tt&ttype=ft",
+        "rotten_tomatoes": RT_PAGE.format(slug=s.rt_slug) if s.rt_slug
+        else f"https://www.rottentomatoes.com/search?search={title}",
+    }
 
 
-def _format_scores_html(scores: Scores | None, incomplete: bool = False) -> str:
+def _score_link(icon_url: str, label: str, link_url: str) -> str:
+    icon = _score_icon(icon_url, ICON_NAMES[icon_url])
+    # Padding makes the logo and number an easier target on a phone
+    return (
+        f'<a href="{_esc(link_url)}" style="color:{DARK_TEXT};text-decoration:none;'
+        f'display:inline-block;padding:6px 4px;">{icon}{label}</a>'
+    )
+
+
+def _format_scores_html(film: Film) -> str:
     na = f'<span style="color:{DARK_TEXT_DIM};">N/A</span>'
+    scores = film.scores or Scores()
+    urls = score_urls(film)
 
-    def _val(v, fmt):
+    def _val(v, fmt=str):
         return fmt(v) if v is not None else na
 
-    if scores is None:
-        mc_val = imdb_val = rt_val = na
-        mc_url = imdb_url = rt_url = None
-    else:
-        mc_val = _val(scores.metacritic, str)
-        imdb_val = _val(scores.imdb, str)
-        rt_val = _val(scores.rotten_tomatoes, lambda v: f"{v}%")
-        # Build clickable links to the score source pages
-        imdb_url = f"https://www.imdb.com/title/{scores.imdb_id}/" if scores.imdb_id else None
-        mc_url = f"https://www.metacritic.com/movie/{scores.mc_slug}/" if scores.mc_slug else None
-        rt_url = f"https://www.rottentomatoes.com{scores.rt_slug}" if scores.rt_slug else None
-
-    parts = [
-        _score_link(ICON_MC, mc_val, mc_url),
-        _score_link(ICON_IMDB, imdb_val, imdb_url),
-        _score_link(ICON_RT, rt_val, rt_url),
-    ]
-    html = ' &nbsp; '.join(parts)
-    if incomplete:
+    html = " ".join([
+        _score_link(ICON_MC, _val(scores.metacritic), urls["metacritic"]),
+        _score_link(ICON_IMDB, _val(scores.imdb), urls["imdb"]),
+        _score_link(ICON_RT, _val(scores.rotten_tomatoes, lambda v: f"{v}%"), urls["rotten_tomatoes"]),
+    ])
+    if film.scores_incomplete:
         html += f' <span style="color:{DARK_TEXT_DIM};font-style:italic;">({_esc(SCORES_INCOMPLETE_LABEL)})</span>'
     return html
 
@@ -420,7 +427,7 @@ def _film_row_html(film: Film, is_top: bool = False) -> str:
     highlighted = is_highlighted(film.scores)
 
     logline = _esc(_compact_logline(film.logline))
-    scores = _format_scores_html(film.scores, film.scores_incomplete)
+    scores = _format_scores_html(film)
     showtimes = _format_showtimes_inline_html(film.screenings)
     book_buttons = _book_buttons_html(film)
 

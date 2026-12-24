@@ -19,11 +19,13 @@ Pipeline: `scraper.scrape_all()` (Picturehouse pages through headless Chromium, 
 | Area | State |
 |---|---|
 | Listings source | Picturehouse cinema pages since 13 Nov (`105f800`), Data Thistle fills gaps and is the fallback |
-| Live website | Deployed daily by `deploy_site.yml` since 25 Nov 2026, when the deploy secrets (R1) were added. The first deploys ran red only because the Ritzy page could not be read (cookie and marketing banners covered "Show all dates"); fixed on 25 Nov |
+| Live website | Not updating since 29 Nov 2026: Netlify refuses new deploys ("Account credit usage exceeded"). `deploy_site.yml` still builds the page daily and goes red at the deploy step. Needs Robert: add Netlify credits, or move the page to another host |
 | Daily website deploy | `deploy_site.yml` builds in GitHub Actions, deploys with the Netlify CLI and checks the live `films.json`. It fails red without its secrets (the old `netlify_rebuild.yml` skipped and went green) |
 | Stale page warning | A static snapshot over 36 hours old shows a yellow "out of date" banner; when every showtime in it has passed, the page says so instead of "No films match your filters" |
 | Incomplete listings | Fewer than 15 films at a cinema, or a fall back to Data Thistle, flags the subject "[CHECK: listings incomplete]" (it used to be a body note only, with a floor of 3) |
-| Digest send time | Scheduled for Tuesday 12:17 UTC (was 17:00 UTC, which GitHub started at 20:10 to 22:07 UTC in Oct and Nov, after the evening's screenings began). See R5 to change it |
+| Digest send time | Scheduled for Tuesday 12:17 UTC (DEC-1), but GitHub still starts it very late: 20:58 on 17 Nov, 22:29 on 24 Nov, 10:56 Wed 2 Dec, 23:35 on 8 Dec, 05:58 Wed 16 Dec, 19:22 on 22 Dec. Not fixed: it needs a different trigger |
+| Second weekly email | An old copy (Sept 2026 code, no OMDb key, Data Thistle only) runs on Robert's gaming PC every Tuesday at 18:00 and also emails him. Found on 23 Dec from the message headers. To be switched off on that PC |
+| Score accuracy | Fixed on branch `fix/score-matching`: scores were cached for ever and films matched on title alone |
 | Provenance | Email, plain text and web footers name the sources actually used, credit OMDb and TMDB (TMDB's required notice) and say "Not affiliated with Picturehouse Cinemas." They used to say "Listings from Data Thistle" even after the switch |
 | Accessibility | Text contrast now 5.2:1 or better on the page (was 3.1 to 3.9:1) and in the email; labelled search box; score icons named; cinema filter reports which is selected and keeps keyboard focus; `lang="en-GB"`; em dashes gone from headings |
 | Event titles | "MUBI FEST LIVE: A LONG WINTER + Q&A" and similar are looked up as the film ("A LONG WINTER"); the digest still shows the listed title. Not yet checked against OMDb itself (needs a live run, R3) |
@@ -51,7 +53,6 @@ Only what needs your accounts, secrets, settings or Mac. Everything else from th
 | F1 | Check the first scheduled digest on the new code (Tue 17 Nov, 12:17 UTC) | The run should be green, the subject should have no "[CHECK" tag, and `run_check` should print OK. If GitHub starts it late, note the delay against DEC-1 |
 | F2 | Check the first real deploy once R1 is done | Green run, `site_check` OK, Netlify deploy titled "GitHub Actions run …", and how long the build took (review item E16) |
 | F3 | Hide sold-out sessions | Needs a saved Picturehouse page with a sold-out session. Every digest run's artefact holds the pages (`picturehouse-<cinema>.html`); download one from a week with a sold-out showing (this session's network could not reach artefact storage), save the film's block as a fixture, then drop those sessions in `ph_scraper.parse_ph_listings` with a test |
-| F4 | Publish the coordination records | This session could not reach `RobertsMacros/project-coordination-data`. From a session with `gh` access to it, run `python3 .coordination/report.py retry --event <id> --actor f6939167-7453-452d-837c-185ca19555c4` for each event added on 16 Nov in `.coordination/events/` |
 | F6 | Replace hand-written Data Thistle markup in the parser tests with real pages | `tests/test_scraper.py` (`SAMPLE_HTML`, from before this work) tests the Data Thistle parser on hand-written HTML, against the CLAUDE.md fixture rule. This session could not reach Data Thistle. Each run report now saves `datathistle-<cinema>.html`: download one artefact, trim the pages into `tests/fixtures/` and point those tests at them |
 | F5 | Proposal, not started: house UI rules | The web page and email still use a serif font and middle dots (U1). A restyle should start from two or three mock-ups for Robert to choose from |
 

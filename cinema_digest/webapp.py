@@ -35,6 +35,7 @@ from cinema_digest.formatter import (
     _cinema_page_url,
     _compact_logline,
     _film_booking_url,
+    score_urls,
     _is_valid_booking_url,
     _sort_key_mc_desc,
     digest_warning,
@@ -223,17 +224,6 @@ def get_films(force_refresh: bool = False) -> _Cache:
 # Serialization: Film -> plain dict for the frontend
 # ---------------------------------------------------------------------------
 
-def _score_urls(film: Film) -> dict[str, str | None]:
-    s = film.scores
-    if s is None:
-        return {"metacritic": None, "imdb": None, "rotten_tomatoes": None}
-    return {
-        "metacritic": f"https://www.metacritic.com/movie/{s.mc_slug}/" if s.mc_slug else None,
-        "imdb": f"https://www.imdb.com/title/{s.imdb_id}/" if s.imdb_id else None,
-        "rotten_tomatoes": f"https://www.rottentomatoes.com{s.rt_slug}" if s.rt_slug else None,
-    }
-
-
 def _booking_urls(film: Film) -> dict[str, str]:
     """Booking URL per cinema, chosen the same way as the email's Book buttons."""
     return {
@@ -283,7 +273,7 @@ def serialize_film(film: Film) -> dict:
             "imdb": scores.imdb if scores else None,
             "rotten_tomatoes": scores.rotten_tomatoes if scores else None,
         },
-        "score_urls": _score_urls(film),
+        "score_urls": score_urls(film),
         "cinemas": sorted({s.cinema for s in film.screenings}),
         "showtimes": showtimes,
         "booking_urls": _booking_urls(film),
