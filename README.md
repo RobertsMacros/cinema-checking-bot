@@ -351,11 +351,11 @@ If your local machine is not always on, run this on a cheap Linux VM (e.g. a fre
 
 ### Option 6: GitHub Actions
 
-If this repo is pushed to GitHub, the included workflow at `.github/workflows/cinema_digest.yml` sends the digest **weekly on Tuesday at about 6pm UK time**. GitHub starts its own scheduled runs late (in December 2026 a 12:17 UTC schedule started between 19:22 and 05:58 the next day), so a scheduled task outside GitHub starts the workflow (`workflow_dispatch`) at about 6pm. GitHub's own schedule (18:47 UTC) is a backup: it skips itself when a digest has gone out in the last 24 hours. It can also be run by hand from the Actions tab. Add your secrets in the repo's Settings > Secrets and variables > Actions; secrets you leave undefined (e.g. `SMTP_PORT`) fall back to the defaults above.
+If this repo is pushed to GitHub, the included workflow at `.github/workflows/cinema_digest.yml` sends the digest **weekly on Tuesday at about 6pm UK time**. GitHub starts timed runs up to a day late, so the workflow asks for one every hour from Monday evening. The first to start on Tuesday afternoon waits for 6pm and sends, and `cinema_digest/send_gate.py` stops the others. It can also be run by hand from the Actions tab. Add your secrets in the repo's Settings > Secrets and variables > Actions; secrets you leave undefined (e.g. `SMTP_PORT`) fall back to the defaults above.
 
 Notes:
 
-- If the 6pm start fails, the backup sends the digest whenever GitHub gets to it, which can be Wednesday morning.
+- If no run has started by 6pm, the next one to start sends the digest, up to midday on Wednesday.
 - GitHub disables scheduled workflows in public repos after 60 days without repository activity. The workflow's last step re-enables itself through the API (using the built-in token, no commits) to prevent that. If the schedule has been disabled anyway, re-enable it from the Actions tab.
 - The run has an 8-minute time budget and always sends; score lookups that don't finish in time are marked in the digest. The job timeout (15 minutes) is only a backstop.
 
