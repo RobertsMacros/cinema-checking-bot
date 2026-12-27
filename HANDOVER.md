@@ -23,7 +23,7 @@ Pipeline: `scraper.scrape_all()` (Picturehouse pages through headless Chromium, 
 | Daily website deploy | `deploy_site.yml` builds in GitHub Actions, deploys with the Netlify CLI and checks the live `films.json`. It fails red without its secrets (the old `netlify_rebuild.yml` skipped and went green) |
 | Stale page warning | A static snapshot over 36 hours old shows a yellow "out of date" banner; when every showtime in it has passed, the page says so instead of "No films match your filters" |
 | Incomplete listings | Fewer than 15 films at a cinema, or a fall back to Data Thistle, flags the subject "[CHECK: listings incomplete]" (it used to be a body note only, with a floor of 3) |
-| Digest send time | Scheduled for Tuesday 12:17 UTC (DEC-1), but GitHub still starts it very late: 20:58 on 17 Nov, 22:29 on 24 Nov, 10:56 Wed 2 Dec, 23:35 on 8 Dec, 05:58 Wed 16 Dec, 19:22 on 22 Dec. Not fixed: it needs a different trigger |
+| Digest send time | About 6pm on Tuesdays (DEC-6): a Claude scheduled task, "Cinema Digest 6pm", starts `cinema_digest.yml`. GitHub's own schedule (18:47 UTC) is the backup and skips itself if the digest has gone out |
 | Second weekly email | An old copy (Sept 2026 code, no OMDb key, Data Thistle only) runs on Robert's gaming PC every Tuesday at 18:00 and also emails him. Found on 23 Dec from the message headers. To be switched off on that PC |
 | Score accuracy | Fixed on branch `fix/score-matching`: scores were cached for ever and films matched on title alone |
 | Provenance | Email, plain text and web footers name the sources actually used, credit OMDb and TMDB (TMDB's required notice) and say "Not affiliated with Picturehouse Cinemas." They used to say "Listings from Data Thistle" even after the switch |

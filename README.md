@@ -351,11 +351,11 @@ If your local machine is not always on, run this on a cheap Linux VM (e.g. a fre
 
 ### Option 6: GitHub Actions
 
-If this repo is pushed to GitHub, the included workflow at `.github/workflows/cinema_digest.yml` is scheduled **weekly on Tuesday at 12:17 UTC** (12:17 GMT in winter, 13:17 BST in summer). GitHub starts scheduled runs late, and on-the-hour schedules most: the old 17:00 UTC schedule started between 20:10 and 22:07 UTC in October and November 2026, by which time Tuesday's evening screenings had begun and were left out. Starting at 12:17 means even the worst delay seen (5 hours 7 minutes) arrives by 17:24. It can also be run by hand from the Actions tab. Add your secrets in the repo's Settings > Secrets and variables > Actions; secrets you leave undefined (e.g. `SMTP_PORT`) fall back to the defaults above.
+If this repo is pushed to GitHub, the included workflow at `.github/workflows/cinema_digest.yml` sends the digest **weekly on Tuesday at about 6pm UK time**. GitHub starts its own scheduled runs late (in December 2026 a 12:17 UTC schedule started between 19:22 and 05:58 the next day), so a scheduled task outside GitHub starts the workflow (`workflow_dispatch`) at about 6pm. GitHub's own schedule (18:47 UTC) is a backup: it skips itself when a digest has gone out in the last 24 hours. It can also be run by hand from the Actions tab. Add your secrets in the repo's Settings > Secrets and variables > Actions; secrets you leave undefined (e.g. `SMTP_PORT`) fall back to the defaults above.
 
 Notes:
 
-- GitHub often starts scheduled runs late, by up to 5 hours in late 2026 (hence 12:17).
+- If the 6pm start fails, the backup sends the digest whenever GitHub gets to it, which can be Wednesday morning.
 - GitHub disables scheduled workflows in public repos after 60 days without repository activity. The workflow's last step re-enables itself through the API (using the built-in token, no commits) to prevent that. If the schedule has been disabled anyway, re-enable it from the Actions tab.
 - The run has an 8-minute time budget and always sends; score lookups that don't finish in time are marked in the digest. The job timeout (15 minutes) is only a backstop.
 

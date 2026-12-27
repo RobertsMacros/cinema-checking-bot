@@ -38,14 +38,24 @@ def test_actions_are_on_node_24_versions():
             assert int(version) >= minimum.get(action, 0), f"{name}: {action}@v{version}"
 
 
-def test_digest_is_scheduled_early_enough_to_survive_github_delays():
-    # Scheduled at 17:00 UTC it started between 20:10 and 22:07 UTC in Oct and
-    # Nov 2026, after Tuesday's evening screenings had begun. Start by 12:xx
-    # UTC, off the hour (on-the-hour schedules are delayed most). The worst
-    # delay seen was 5 h 7 min, so 12:17 still arrives before 18:00.
+def test_github_schedule_is_only_a_backup_after_the_6pm_run():
+    # GitHub started the 12:17 schedule between 19:22 and 05:58 the next day in
+    # Dec 2026, so a scheduled task starts the digest at about 6pm UK time
+    # instead (DEC-6). GitHub's own schedule must come after that in GMT and BST.
     minute, hour = re.search(r"cron:\s*'(\d+) (\d+) \* \* 2'", _read("cinema_digest.yml")).groups()
     assert int(minute) != 0
-    assert int(hour) <= 12
+    assert int(hour) * 60 + int(minute) > 18 * 60 + 15
+
+
+def test_backup_run_is_skipped_once_the_digest_has_gone_out():
+    text = _read("cinema_digest.yml")
+    gate, send = text.split("  send-digest:")
+    assert "event=workflow_dispatch&status=success" in gate
+    assert 'contains("dry run") | not' in gate
+    assert "(dry run)" in re.search(r"^run-name:.*$", text, re.MULTILINE).group()
+    assert "needs: gate" in send and "needs.gate.outputs.send == 'true'" in send
+    # A skipped backup must still keep the schedule from being switched off
+    assert "cinema_digest.yml/enable" in gate
 
 
 def test_digest_run_saves_its_output_and_checks_it_against_the_pages():
