@@ -13,19 +13,25 @@ def uk(*parts):
     return datetime(*parts, tzinfo=UK)
 
 
-def run(id_, started, event="schedule", status="completed", title="Cinema Digest"):
-    stamp = started.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"id": id_, "event": event, "status": status, "display_title": title, "created_at": stamp, "run_started_at": stamp}
+def stamp(when):
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def jobs(conclusion):
-    return [{"name": "gate", "steps": []}, {"name": "send-digest", "steps": [{"name": "Run cinema digest", "conclusion": conclusion}]}]
+def run(id_, started, event="schedule", status="completed", title="Cinema Digest", created=None):
+    return {"id": id_, "event": event, "status": status, "display_title": title,
+            "created_at": stamp(created or started), "run_started_at": stamp(started)}
 
 
-def ask(now, runs=(), sent=(), late_runs=None):
+def jobs(sent_at):
+    step = {"name": "Run cinema digest", "conclusion": "success" if sent_at else "skipped", "completed_at": sent_at and stamp(sent_at)}
+    return [{"name": "gate", "steps": []}, {"name": "send-digest", "steps": [step]}]
+
+
+def ask(now, runs=(), sent=None, late_runs=None):
+    """sent maps a run's id to when its email went out."""
     slept = []
     lists = iter([list(runs), list(runs if late_runs is None else late_runs)])
-    send, why = decide(now, ME, lambda: next(lists), lambda i: jobs("success" if i in sent else "skipped"), slept.append)
+    send, why = decide(now, ME, lambda: next(lists), lambda i: jobs((sent or {}).get(i)), slept.append)
     return send, why, slept
 
 
@@ -53,21 +59,34 @@ def test_only_the_first_run_in_the_window_waits():
 def test_a_late_run_sends_only_when_none_has():
     now = uk(2026, 12, 29, 20, 0)
     earlier = run(400, uk(2026, 12, 29, 13, 0))
-    assert ask(now, [earlier], sent={400})[0] is False
+    assert ask(now, [earlier], sent={400: uk(2026, 12, 29, 18, 2)})[0] is False
     assert ask(now, [earlier])[0] is True
-    assert ask(uk(2026, 12, 30, 5, 58), [earlier], sent={400})[0] is False
+    assert ask(uk(2026, 12, 30, 5, 58), [earlier], sent={400: uk(2026, 12, 29, 18, 2)})[0] is False
     assert ask(uk(2026, 12, 30, 5, 58), [earlier])[0] is True
+
+
+def test_the_run_that_started_first_wins_when_an_older_run_starts_late():
+    now = uk(2026, 12, 29, 14, 0)
+    newer_but_waiting = run(600, uk(2026, 12, 29, 13, 0), status="in_progress")
+    assert ask(now, [newer_but_waiting, run(ME, now, status="in_progress")])[0] is False
+    older_but_after = run(400, uk(2026, 12, 29, 15, 0), status="in_progress")
+    assert ask(now, [older_but_after, run(ME, now, status="in_progress")])[0] is True
+
+
+def test_a_run_made_on_monday_that_sent_on_tuesday_counts_as_sent():
+    monday = run(400, uk(2026, 12, 29, 13, 0), created=uk(2026, 12, 28, 18, 17))
+    assert ask(uk(2026, 12, 29, 20, 0), [monday], sent={400: uk(2026, 12, 29, 18, 2)})[0] is False
 
 
 def test_a_digest_sent_by_hand_while_waiting_is_not_sent_twice():
     by_hand = run(450, uk(2026, 12, 29, 16, 0), event="workflow_dispatch")
-    assert ask(uk(2026, 12, 29, 14, 0), [], sent={450}, late_runs=[by_hand])[0] is False
+    assert ask(uk(2026, 12, 29, 14, 0), [], sent={450: uk(2026, 12, 29, 16, 2)}, late_runs=[by_hand])[0] is False
 
 
 def test_dry_runs_and_last_weeks_digest_do_not_count_as_sent():
     dry = run(450, uk(2026, 12, 29, 16, 0), event="workflow_dispatch", title="Cinema Digest (dry run)")
     last_week = run(300, uk(2026, 12, 22, 18, 0))
-    assert ask(uk(2026, 12, 29, 20, 0), [dry, last_week], sent={450, 300})[0] is True
+    assert ask(uk(2026, 12, 29, 20, 0), [dry, last_week], sent={450: uk(2026, 12, 29, 16, 2), 300: uk(2026, 12, 22, 18, 2)})[0] is True
 
 
 def test_the_waiting_run_still_sends_if_github_cannot_be_asked():

@@ -44,28 +44,37 @@ def _until(due: datetime, now: datetime) -> timedelta:
     return due.astimezone(timezone.utc) - now.astimezone(timezone.utc)
 
 
-def another_run_has_it(runs: list[dict], run_id: int, due: datetime) -> bool:
-    """An earlier timed run that started inside the waiting window and is still going will send this digest."""
+def another_run_has_it(runs: list[dict], run_id: int, due: datetime, now: datetime) -> bool:
+    """A timed run that started before this one, inside the waiting window, and is still going will send this digest.
+
+    Compared by start time, not number: GitHub can start an older run after a newer one.
+    """
+    mine = next((_utc(r["run_started_at"]) for r in runs if r["id"] == run_id), now)
     return any(
-        r["id"] < run_id
+        r["id"] != run_id
         and r["event"] == "schedule"
         and r["status"] != "completed"
+        and (_utc(r["run_started_at"]), r["id"]) < (mine, run_id)
         and _until(due, _utc(r["run_started_at"])) <= MAX_WAIT
         for r in runs
     )
 
 
 def already_sent(runs: list[dict], run_id: int, due: datetime, jobs_of) -> bool:
-    """Whether a real run since Tuesday morning reached the end of the step that sends the email."""
+    """Whether a real run finished the step that sends the email since Tuesday morning.
+
+    Judged by when that step finished, because a run made on Monday night can wait and send on Tuesday.
+    """
     since = due - timedelta(hours=12)
     for run in runs:
-        if run["id"] == run_id or "dry run" in run["display_title"] or _utc(run["created_at"]) < since:
+        if run["id"] == run_id or "dry run" in run["display_title"] or _utc(run["created_at"]) < since - timedelta(days=2):
             continue
         for job in jobs_of(run["id"]):
-            if job["name"] == SEND_JOB and any(
-                s["name"] == SEND_STEP and s["conclusion"] == "success" for s in job.get("steps") or []
-            ):
-                return True
+            for step in job.get("steps") or []:
+                if (job["name"], step["name"], step["conclusion"]) == (SEND_JOB, SEND_STEP, "success") and _utc(
+                    step["completed_at"]
+                ) >= since:
+                    return True
     return False
 
 
@@ -74,7 +83,7 @@ def decide(now: datetime, run_id: int, list_runs, jobs_of, sleep=time.sleep) -> 
     wait = _until(due, now)
     if wait > MAX_WAIT:
         return False, f"Too early: the digest is due {due:%a %d %b %H:%M}"
-    if another_run_has_it(list_runs(), run_id, due):
+    if another_run_has_it(list_runs(), run_id, due, now):
         return False, "An earlier run is already waiting to send"
     if wait > timedelta(0):
         print(f"Waiting until {due:%H:%M} UK time", flush=True)
