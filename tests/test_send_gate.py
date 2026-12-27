@@ -73,6 +73,13 @@ def test_the_run_that_started_first_wins_when_an_older_run_starts_late():
     assert ask(now, [older_but_after, run(ME, now, status="in_progress")])[0] is True
 
 
+def test_a_run_that_started_just_before_the_window_does_not_claim_the_digest():
+    # Later runs judge it by its start time and would not see it waiting
+    mine = run(ME, uk(2026, 12, 29, 12, 29), status="in_progress")
+    send, _, slept = ask(uk(2026, 12, 29, 12, 31), [mine])
+    assert not send and not slept
+
+
 def test_a_run_made_on_monday_that_sent_on_tuesday_counts_as_sent():
     monday = run(400, uk(2026, 12, 29, 13, 0), created=uk(2026, 12, 28, 18, 17))
     assert ask(uk(2026, 12, 29, 20, 0), [monday], sent={400: uk(2026, 12, 29, 18, 2)})[0] is False

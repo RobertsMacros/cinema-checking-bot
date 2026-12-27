@@ -44,12 +44,16 @@ def _until(due: datetime, now: datetime) -> timedelta:
     return due.astimezone(timezone.utc) - now.astimezone(timezone.utc)
 
 
+def _started(runs: list[dict], run_id: int, now: datetime) -> datetime:
+    return next((_utc(r["run_started_at"]) for r in runs if r["id"] == run_id), now)
+
+
 def another_run_has_it(runs: list[dict], run_id: int, due: datetime, now: datetime) -> bool:
     """A timed run that started before this one, inside the waiting window, and is still going will send this digest.
 
     Compared by start time, not number: GitHub can start an older run after a newer one.
     """
-    mine = next((_utc(r["run_started_at"]) for r in runs if r["id"] == run_id), now)
+    mine = _started(runs, run_id, now)
     return any(
         r["id"] != run_id
         and r["event"] == "schedule"
@@ -81,9 +85,14 @@ def already_sent(runs: list[dict], run_id: int, due: datetime, jobs_of) -> bool:
 def decide(now: datetime, run_id: int, list_runs, jobs_of, sleep=time.sleep) -> tuple[bool, str]:
     due = due_time(now)
     wait = _until(due, now)
+    too_early = False, f"Too early: the digest is due {due:%a %d %b %H:%M}"
     if wait > MAX_WAIT:
-        return False, f"Too early: the digest is due {due:%a %d %b %H:%M}"
-    if another_run_has_it(list_runs(), run_id, due, now):
+        return too_early
+    runs = list_runs()
+    # Judged by the start time GitHub records, as other runs judge this one by it
+    if _until(due, _started(runs, run_id, now)) > MAX_WAIT:
+        return too_early
+    if another_run_has_it(runs, run_id, due, now):
         return False, "An earlier run is already waiting to send"
     if wait > timedelta(0):
         print(f"Waiting until {due:%H:%M} UK time", flush=True)
