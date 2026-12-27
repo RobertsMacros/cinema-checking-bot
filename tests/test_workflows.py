@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from cinema_digest.send_gate import MAX_WAIT, SEND_STEP
+
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
 
@@ -38,23 +40,22 @@ def test_actions_are_on_node_24_versions():
             assert int(version) >= minimum.get(action, 0), f"{name}: {action}@v{version}"
 
 
-def test_github_schedule_is_only_a_backup_after_the_6pm_run():
-    # GitHub started the 12:17 schedule between 19:22 and 05:58 the next day in
-    # Dec 2026, so a scheduled task starts the digest at about 6pm UK time
-    # instead (DEC-6). GitHub's own schedule must come after that in GMT and BST.
-    minute, hour = re.search(r"cron:\s*'(\d+) (\d+) \* \* 2'", _read("cinema_digest.yml")).groups()
-    assert int(minute) != 0
-    assert int(hour) * 60 + int(minute) > 18 * 60 + 15
+def test_github_is_asked_every_hour_so_one_run_is_ready_by_6pm():
+    # GitHub started the 12:17 timer between 19:22 and 10:56 the next day in Dec 2026, so one timer is not enough (DEC-7)
+    text = _read("cinema_digest.yml")
+    assert re.findall(r"cron:\s*'([^']+)'", text) == ["17 18-23 * * 1", "17 * * * 2"]
 
 
-def test_backup_run_is_skipped_once_the_digest_has_gone_out():
+def test_the_gate_decides_whether_a_timed_run_sends():
     text = _read("cinema_digest.yml")
     gate, send = text.split("  send-digest:")
-    assert "event=workflow_dispatch&status=success" in gate
-    assert 'contains("dry run") | not' in gate
+    assert "python3 -m cinema_digest.send_gate" in gate
+    assert int(re.search(r"timeout-minutes: (\d+)", gate).group(1)) > MAX_WAIT.total_seconds() / 60
     assert "(dry run)" in re.search(r"^run-name:.*$", text, re.MULTILINE).group()
     assert "needs: gate" in send and "needs.gate.outputs.send == 'true'" in send
-    # A skipped backup must still keep the schedule from being switched off
+    # The gate recognises a sent digest by this step
+    assert f"- name: {SEND_STEP}" in send
+    # A run that sends nothing must still keep the timer from being switched off
     assert "cinema_digest.yml/enable" in gate
 
 
