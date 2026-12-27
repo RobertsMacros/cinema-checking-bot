@@ -1,12 +1,14 @@
 name: Cinema Digest
 
+# The run started at about 6pm on Tuesdays is a workflow_dispatch from Robert's scheduled task, because GitHub
+# starts scheduled runs hours late (DEC-6). "(dry run)" in the name keeps test runs from counting as sent.
+run-name: "Cinema Digest${{ inputs.dry_run && ' (dry run)' || '' }}"
+
 on:
   schedule:
-    # Tuesday 12:17 UTC (12:17 GMT, 13:17 BST). GitHub starts scheduled runs
-    # late: the old 17:00 schedule began between 20:10 and 22:07 UTC in Oct
-    # and Nov 2026, after Tuesday's evening screenings had started (and so
-    # were left out). Starting earlier, off the hour, leaves room for that.
-    - cron: '17 12 * * 2'
+    # Backup only: Tuesday 18:47 UTC, after the 6pm run in both GMT and BST.
+    # The gate job below skips it when the digest has already gone out.
+    - cron: '47 18 * * 2'
   workflow_dispatch: # Allow manual trigger
     inputs:
       dry_run:
@@ -19,7 +21,43 @@ permissions:
   actions: write # for the keepalive step below
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      send: ${{ steps.check.outputs.send }}
+    steps:
+      - name: Skip the backup when the digest has already gone out
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        # If GitHub cannot be asked, send: a second email beats none.
+        run: |
+          send=true
+          if [ "$EVENT" = schedule ]; then
+            since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            sent=$(gh api "repos/$REPO/actions/workflows/cinema_digest.yml/runs?event=workflow_dispatch&status=success&created=%3E%3D$since&per_page=50" \
+              --jq '[.workflow_runs[] | select(.display_title | contains("dry run") | not)] | length') || sent=0
+            if [ "${sent:-0}" -gt 0 ]; then send=false; fi
+          fi
+          echo "send=$send" >> "$GITHUB_OUTPUT"
+          echo "Send the digest: $send"
+
+      - name: Keep the schedule alive
+        # GitHub disables scheduled workflows in public repos after 60 days
+        # without repository activity. Re-enabling this workflow through the
+        # API (built-in token, no commits, no extra secrets) counts as activity.
+        if: always() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/cinema_digest.yml/enable"
+
   send-digest:
+    needs: gate
+    if: needs.gate.outputs.send == 'true'
     runs-on: ubuntu-latest
     # The run has its own 8-minute time budget (config.RUN_TIME_BUDGET_SECONDS)
     # and always sends; this is only a backstop.
@@ -73,13 +111,3 @@ jobs:
       # out a film the Picturehouse pages showed, or fell back to Data Thistle.
       - name: Check the digest against the Picturehouse pages
         run: python -m cinema_digest.run_check run-report/listings_check.json
-
-      - name: Keep the schedule alive
-        # GitHub disables scheduled workflows in public repos after 60 days
-        # without repository activity. Re-enabling this workflow through the
-        # API (built-in token, no commits, no extra secrets) counts as activity.
-        if: always() && github.event_name == 'schedule'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/cinema_digest.yml/enable"
